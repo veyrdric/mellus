@@ -7,7 +7,7 @@ use gpui_component::input::Editor;
 use super::output::render_output;
 use super::{CellViewState, MellusApp};
 use crate::notebook::CellKind;
-use crate::theme::THEME;
+use crate::theme::Palette;
 
 impl MellusApp {
     pub(super) fn render_cell(
@@ -16,13 +16,14 @@ impl MellusApp {
         cell: &CellViewState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let p = self.palette();
         let is_selected = self.selected_cell == Some(idx);
         let border_col = if cell.running {
-            THEME.accent_secondary
+            p.accent_secondary
         } else if is_selected {
-            THEME.border_active
+            p.border_active
         } else {
-            THEME.border
+            p.border
         };
 
         let badge_text = match cell.kind {
@@ -45,7 +46,7 @@ impl MellusApp {
             .id(SharedString::from(format!("cell-{}", cell.id)))
             .w_full()
             .rounded(px(12.))
-            .bg(THEME.cell_bg)
+            .bg(p.cell_bg)
             .border_1()
             .border_color(border_col)
             .overflow_hidden()
@@ -62,9 +63,9 @@ impl MellusApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .bg(THEME.surface)
+                    .bg(p.surface)
                     .border_b_1()
-                    .border_color(THEME.border)
+                    .border_color(p.border)
                     .child(
                         div()
                             .flex()
@@ -75,18 +76,21 @@ impl MellusApp {
                                     .text_xs()
                                     .font_family("Geist Mono")
                                     .text_color(if cell.kind == CellKind::Code {
-                                        THEME.accent
+                                        p.accent
                                     } else {
-                                        THEME.accent_secondary
+                                        p.accent_secondary
                                     })
                                     .child(badge_text),
                             )
-                            .child(div().text_xs().text_color(THEME.text_dim).child(
-                                match cell.kind {
-                                    CellKind::Code => "Python",
-                                    CellKind::Markdown => "Markdown",
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_dim)
+                                    .child(match cell.kind {
+                                        CellKind::Code => "Python",
+                                        CellKind::Markdown => "Markdown",
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -97,7 +101,8 @@ impl MellusApp {
                                 el.child(cell_action_btn(
                                     format!("run-{}", cell.id),
                                     "▶ Run",
-                                    THEME.accent,
+                                    p.accent,
+                                    p,
                                     cx.listener(move |this, _, _, cx| {
                                         this.selected_cell = Some(idx);
                                         this.run_cell(idx, cx);
@@ -107,7 +112,8 @@ impl MellusApp {
                             .child(cell_action_btn(
                                 format!("up-{}", cell.id),
                                 "↑",
-                                THEME.text_muted,
+                                p.text_muted,
+                                p,
                                 cx.listener(move |this, _, _, cx| {
                                     this.move_cell(idx, -1, cx);
                                 }),
@@ -115,7 +121,8 @@ impl MellusApp {
                             .child(cell_action_btn(
                                 format!("down-{}", cell.id),
                                 "↓",
-                                THEME.text_muted,
+                                p.text_muted,
+                                p,
                                 cx.listener(move |this, _, _, cx| {
                                     this.move_cell(idx, 1, cx);
                                 }),
@@ -123,7 +130,8 @@ impl MellusApp {
                             .child(cell_action_btn(
                                 format!("del-{}", cell.id),
                                 "×",
-                                THEME.error,
+                                p.error,
+                                p,
                                 cx.listener(move |this, _, _, cx| {
                                     this.delete_cell(idx, cx);
                                 }),
@@ -145,13 +153,13 @@ impl MellusApp {
                         .w_full()
                         .px(px(14.))
                         .py(px(10.))
-                        .bg(THEME.output_bg)
+                        .bg(p.output_bg)
                         .border_t_1()
-                        .border_color(THEME.border)
+                        .border_color(p.border)
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .children(cell.outputs.iter().map(render_output)),
+                        .children(cell.outputs.iter().map(|out| render_output(out, p))),
                 )
             })
     }
@@ -161,6 +169,7 @@ fn cell_action_btn(
     id: String,
     label: &'static str,
     color: gpui::Rgba,
+    p: Palette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
@@ -171,7 +180,7 @@ fn cell_action_btn(
         .text_xs()
         .cursor_pointer()
         .text_color(color)
-        .hover(|s| s.bg(THEME.surface_elevated))
+        .hover(move |s| s.bg(p.surface_elevated))
         .on_click(on_click)
         .child(label)
 }

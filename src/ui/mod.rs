@@ -1,5 +1,6 @@
 mod cell;
 mod output;
+mod settings;
 mod toolbar;
 
 use std::path::PathBuf;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::EditorState;
 use tokio::sync::mpsc;
@@ -15,7 +16,7 @@ use uuid::Uuid;
 
 use crate::kernel::{KernelEvent, KernelHandle, KernelStatus};
 use crate::notebook::{CellKind, CellOutput, CellRecord, NotebookDoc};
-use crate::theme::THEME;
+use crate::theme::{NamedTheme, Palette, all_themes, apply_palette, default_palette};
 
 pub struct CellViewState {
     pub id: String,
@@ -34,6 +35,9 @@ pub struct MellusApp {
     pub(super) kernel_status: KernelStatus,
     pub(super) kernel_name: Option<String>,
     pub(super) status_message: Option<String>,
+    pub(super) themes: Vec<NamedTheme>,
+    pub(super) active_theme: usize,
+    pub(super) settings_open: bool,
 }
 
 impl MellusApp {
@@ -85,7 +89,41 @@ impl MellusApp {
             kernel_status: KernelStatus::Disconnected,
             kernel_name: None,
             status_message: None,
+            themes: all_themes(),
+            active_theme: 0,
+            settings_open: false,
         }
+    }
+
+    pub(super) fn palette(&self) -> Palette {
+        self.themes
+            .get(self.active_theme)
+            .map(|t| t.palette)
+            .unwrap_or_else(default_palette)
+    }
+
+    pub(super) fn select_theme(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(theme) = self.themes.get(idx) {
+            self.active_theme = idx;
+            apply_palette(theme.palette, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reload_themes(&mut self, cx: &mut Context<Self>) {
+        let current_name = self
+            .themes
+            .get(self.active_theme)
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        self.themes = all_themes();
+        self.active_theme = self
+            .themes
+            .iter()
+            .position(|t| t.name == current_name)
+            .unwrap_or(0);
+        apply_palette(self.palette(), cx);
+        cx.notify();
     }
 
     fn build_cell_state(
@@ -233,6 +271,7 @@ impl MellusApp {
 
 impl Render for MellusApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
         let toolbar = self.render_toolbar(cx);
         let cell_views: Vec<_> = self
             .cells
@@ -240,32 +279,44 @@ impl Render for MellusApp {
             .enumerate()
             .map(|(idx, cell)| self.render_cell(idx, cell, cx).into_any_element())
             .collect();
+        let settings = self
+            .settings_open
+            .then(|| self.render_settings_panel(cx).into_any_element());
 
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(THEME.bg)
-            .text_color(THEME.text)
+            .bg(p.bg)
+            .text_color(p.text)
             .child(toolbar)
             .child(
                 div()
-                    .id("notebook-scroll")
                     .flex_1()
                     .w_full()
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .py(px(20.))
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_row()
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(920.))
-                            .mx_auto()
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.))
-                            .children(cell_views),
-                    ),
+                            .id("notebook-scroll")
+                            .flex_1()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .px(px(24.))
+                            .py(px(20.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(920.))
+                                    .mx_auto()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(14.))
+                                    .children(cell_views),
+                            ),
+                    )
+                    .when_some(settings, |el, panel| el.child(panel)),
             )
     }
 }

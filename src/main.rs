@@ -31,7 +31,7 @@ fn main() {
 
     Application::with_platform(gpui_platform::current_platform(false)).run(move |cx| {
         gpui_component::init(cx);
-        theme::apply_default_theme(cx);
+        theme::apply_palette(theme::default_palette(), cx);
 
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
         let mut evt_rx = Some(evt_rx);

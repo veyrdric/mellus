@@ -6,26 +6,22 @@ use gpui::{
 };
 
 use crate::notebook::{CellOutput, strip_ansi};
-use crate::theme::THEME;
+use crate::theme::Palette;
 
-pub(super) fn render_output(output: &CellOutput) -> AnyElement {
+pub(super) fn render_output(output: &CellOutput, p: Palette) -> AnyElement {
     match output {
         CellOutput::Stream { is_stderr, text } => div()
             .w_full()
             .font_family("Geist Mono")
             .text_xs()
-            .text_color(if *is_stderr {
-                THEME.warning
-            } else {
-                THEME.text
-            })
+            .text_color(if *is_stderr { p.warning } else { p.text })
             .child(text.clone())
             .into_any_element(),
         CellOutput::PlainText(text) => div()
             .w_full()
             .font_family("Geist Mono")
             .text_xs()
-            .text_color(THEME.accent_tertiary)
+            .text_color(p.accent_tertiary)
             .child(text.clone())
             .into_any_element(),
         CellOutput::PngImage { bytes, .. } => {
@@ -50,9 +46,9 @@ pub(super) fn render_output(output: &CellOutput) -> AnyElement {
                 .w_full()
                 .p(px(10.))
                 .rounded(px(8.))
-                .bg(THEME.error_bg)
+                .bg(p.error_bg)
                 .border_1()
-                .border_color(THEME.error)
+                .border_color(p.error)
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -61,7 +57,7 @@ pub(super) fn render_output(output: &CellOutput) -> AnyElement {
                         .font_family("Geist Mono")
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(THEME.error)
+                        .text_color(p.error)
                         .child(format!("{ename}: {evalue}")),
                 )
                 .when(!clean_tb.is_empty(), |el| {
@@ -69,7 +65,7 @@ pub(super) fn render_output(output: &CellOutput) -> AnyElement {
                         div()
                             .font_family("Geist Mono")
                             .text_xs()
-                            .text_color(THEME.text_muted)
+                            .text_color(p.text_muted)
                             .child(clean_tb),
                     )
                 })
