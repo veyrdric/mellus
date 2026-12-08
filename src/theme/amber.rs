@@ -1,18 +1,8 @@
-use gpui::Rgba;
-
-use super::Palette;
-
-const fn hex(r: u8, g: u8, b: u8) -> Rgba {
-    Rgba {
-        r: r as f32 / 255.0,
-        g: g as f32 / 255.0,
-        b: b as f32 / 255.0,
-        a: 1.0,
-    }
-}
+use super::{Palette, hex};
 
 /// Default dark palette (Mellus Amber).
 pub const MELLUS_AMBER: Palette = Palette {
+    is_dark: true,
     bg: hex(0x0E, 0x10, 0x14),
     surface: hex(0x12, 0x15, 0x1B),
     surface_elevated: hex(0x1C, 0x20, 0x29),
