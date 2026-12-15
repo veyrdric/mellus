@@ -1,4 +1,5 @@
 mod cell;
+mod file_actions;
 mod kernel_panel;
 mod output;
 mod settings;
@@ -15,7 +16,7 @@ use gpui_component::input::{EditorState, InputState};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::kernel::{EnvScope, KernelEvent, KernelHandle, KernelStatus, PythonEnv};
+use crate::kernel::{KernelEvent, KernelHandle, KernelStatus, PythonEnv};
 use crate::notebook::{CellKind, CellOutput, CellRecord, NotebookDoc};
 use crate::theme::{NamedTheme, Palette, all_themes, apply_palette, default_palette};
 
@@ -40,7 +41,7 @@ pub struct MellusApp {
     pub(super) has_uv: bool,
     pub(super) env_setup_status: Option<String>,
     pub(super) new_env_name: Entity<InputState>,
-    pub(super) new_env_scope: EnvScope,
+    pub(super) custom_env_parent: Option<PathBuf>,
     pub(super) status_message: Option<String>,
     pub(super) themes: Vec<NamedTheme>,
     pub(super) active_theme: usize,
@@ -98,11 +99,6 @@ impl MellusApp {
 
         let new_env_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data-science"));
-        let new_env_scope = if notebook.path.is_some() {
-            EnvScope::Local
-        } else {
-            EnvScope::Global
-        };
 
         Self {
             notebook,
@@ -116,7 +112,7 @@ impl MellusApp {
             has_uv: false,
             env_setup_status: None,
             new_env_name,
-            new_env_scope,
+            custom_env_parent: None,
             status_message: None,
             themes: all_themes(),
             active_theme: 0,
@@ -156,7 +152,7 @@ impl MellusApp {
         cx.notify();
     }
 
-    fn build_cell_state(
+    pub(super) fn build_cell_state(
         rec: &CellRecord,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -350,8 +346,9 @@ impl MellusApp {
 
     pub(super) fn create_env_from_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_env_name.read(cx).value().to_string();
+        let parent_dir = self.env_target_parent_dir();
         let base_dir = self.notebook_base_dir();
-        self.kernel.create_venv(name, self.new_env_scope, base_dir);
+        self.kernel.create_venv(name, parent_dir, base_dir);
         self.new_env_name.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -376,37 +373,6 @@ impl MellusApp {
         self.status_message = Some("Restarting kernel…".to_string());
         self.kernel.restart();
         self.run_all(cx);
-    }
-
-    pub(super) fn save_notebook(&mut self, cx: &mut Context<Self>) {
-        self.notebook.cells = self
-            .cells
-            .iter()
-            .map(|c| CellRecord {
-                id: c.id.clone(),
-                kind: c.kind,
-                source: c.editor.read(cx).value().to_string(),
-                execution_count: c.execution_count,
-                outputs: c.outputs.clone(),
-            })
-            .collect();
-
-        let target = self
-            .notebook
-            .path
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("untitled.ipynb"));
-
-        match self.notebook.save(&target) {
-            Ok(()) => {
-                self.notebook.path = Some(target.clone());
-                self.status_message = Some(format!("Saved {}", target.display()));
-            }
-            Err(err) => {
-                self.status_message = Some(format!("Save error: {err}"));
-            }
-        }
-        cx.notify();
     }
 }
 

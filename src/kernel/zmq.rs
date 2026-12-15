@@ -101,6 +101,7 @@ pub(crate) async fn kernel_actor(
     let mut running: Option<RunningKernel> = None;
     let mut selected_env: Option<PythonEnv> = None;
     let mut last_base_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut custom_env_dirs: Vec<PathBuf> = Vec::new();
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
@@ -109,7 +110,7 @@ pub(crate) async fn kernel_actor(
                 if running.is_some() {
                     continue;
                 }
-                let discovered = envs::discover_envs(&base_dir).await;
+                let discovered = envs::discover_envs(&base_dir, &custom_env_dirs).await;
                 let uv = envs::has_uv().await;
                 let best = envs::pick_best_env(&discovered);
                 selected_env = best.clone();
@@ -133,7 +134,7 @@ pub(crate) async fn kernel_actor(
             }
             KernelCommand::RefreshEnvs { base_dir } => {
                 last_base_dir = base_dir.clone();
-                let discovered = envs::discover_envs(&base_dir).await;
+                let discovered = envs::discover_envs(&base_dir, &custom_env_dirs).await;
                 let uv = envs::has_uv().await;
                 let _ = evt_tx.send(KernelEvent::EnvsUpdated {
                     envs: discovered,
@@ -146,7 +147,7 @@ pub(crate) async fn kernel_actor(
                     stop_kernel(rk).await;
                 }
                 selected_env = Some(env.clone());
-                let discovered = envs::discover_envs(&last_base_dir).await;
+                let discovered = envs::discover_envs(&last_base_dir, &custom_env_dirs).await;
                 let uv = envs::has_uv().await;
                 let _ = evt_tx.send(KernelEvent::EnvsUpdated {
                     envs: discovered,
@@ -168,7 +169,7 @@ pub(crate) async fn kernel_actor(
             }
             KernelCommand::CreateVenv {
                 name,
-                scope,
+                parent_dir,
                 base_dir,
             } => {
                 last_base_dir = base_dir.clone();
@@ -178,13 +179,18 @@ pub(crate) async fn kernel_actor(
                     "Creating env with {tool}…"
                 ))));
 
-                match envs::create_named_venv(&name, scope, &base_dir).await {
+                match envs::create_named_venv(&name, &parent_dir).await {
                     Ok(new_env) => {
+                        if let Some(ref dir) = new_env.venv_dir
+                            && !custom_env_dirs.contains(dir)
+                        {
+                            custom_env_dirs.push(dir.clone());
+                        }
                         if let Some(rk) = running.take() {
                             stop_kernel(rk).await;
                         }
                         selected_env = Some(new_env.clone());
-                        let discovered = envs::discover_envs(&base_dir).await;
+                        let discovered = envs::discover_envs(&base_dir, &custom_env_dirs).await;
                         let _ = evt_tx.send(KernelEvent::EnvsUpdated {
                             envs: discovered,
                             active_id: Some(new_env.id.clone()),
@@ -214,7 +220,7 @@ pub(crate) async fn kernel_actor(
 
                 match envs::delete_venv(&env).await {
                     Ok(()) => {
-                        let discovered = envs::discover_envs(&base_dir).await;
+                        let discovered = envs::discover_envs(&base_dir, &custom_env_dirs).await;
                         let uv = envs::has_uv().await;
                         let _ = evt_tx.send(KernelEvent::EnvsUpdated {
                             envs: discovered,
@@ -251,7 +257,7 @@ pub(crate) async fn kernel_actor(
                             stop_kernel(rk).await;
                         }
                         selected_env = Some(env.clone());
-                        let discovered = envs::discover_envs(&base_dir).await;
+                        let discovered = envs::discover_envs(&base_dir, &custom_env_dirs).await;
                         let _ = evt_tx.send(KernelEvent::EnvsUpdated {
                             envs: discovered,
                             active_id: Some(env.id.clone()),
@@ -270,7 +276,8 @@ pub(crate) async fn kernel_actor(
             KernelCommand::Execute { cell_id, code } => {
                 if running.is_none() {
                     if selected_env.is_none() {
-                        let discovered = envs::discover_envs(&last_base_dir).await;
+                        let discovered =
+                            envs::discover_envs(&last_base_dir, &custom_env_dirs).await;
                         let uv = envs::has_uv().await;
                         selected_env = envs::pick_best_env(&discovered);
                         let _ = evt_tx.send(KernelEvent::EnvsUpdated {
@@ -324,7 +331,7 @@ pub(crate) async fn kernel_actor(
                     stop_kernel(rk).await;
                 }
                 if selected_env.is_none() {
-                    let discovered = envs::discover_envs(&last_base_dir).await;
+                    let discovered = envs::discover_envs(&last_base_dir, &custom_env_dirs).await;
                     let uv = envs::has_uv().await;
                     selected_env = envs::pick_best_env(&discovered);
                     let _ = evt_tx.send(KernelEvent::EnvsUpdated {

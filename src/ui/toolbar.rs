@@ -22,12 +22,13 @@ impl MellusApp {
             .bg(p.surface)
             .border_b_1()
             .border_color(p.border)
-            .child(self.render_toolbar_brand(p))
+            .child(self.render_toolbar_brand(p, cx))
             .child(self.render_toolbar_right(p, cx))
     }
 
-    fn render_toolbar_brand(&self, p: Palette) -> impl IntoElement + use<> {
+    fn render_toolbar_brand(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let filename = self.notebook.display_name();
+        let dirty = self.is_dirty(cx);
 
         div()
             .flex()
@@ -41,9 +42,20 @@ impl MellusApp {
                     .child("MELLUS"),
             )
             .child(div().text_xs().text_color(p.text_dim).child("/"))
-            .child(div().text_sm().text_color(p.text).child(filename))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(div().text_sm().text_color(p.text).child(filename))
+                    .when(dirty, |el| {
+                        el.child(div().text_sm().text_color(p.accent).child("•"))
+                    }),
+            )
             .when_some(self.status_message.clone(), |el, msg| {
-                let is_err = msg.starts_with("No kernel") || msg.starts_with("Save error");
+                let is_err = msg.starts_with("No kernel")
+                    || msg.starts_with("Save error")
+                    || msg.starts_with("Open error");
                 el.child(
                     div()
                         .text_xs()
@@ -151,12 +163,30 @@ impl MellusApp {
             .items_center()
             .gap(px(6.))
             .child(toolbar_btn(
+                "btn-open",
+                "Open",
+                false,
+                p,
+                cx.listener(|this, _, window, cx| {
+                    this.open_notebook_dialog(window, cx);
+                }),
+            ))
+            .child(toolbar_btn(
                 "btn-save",
                 "Save",
                 false,
                 p,
                 cx.listener(|this, _, _, cx| {
                     this.save_notebook(cx);
+                }),
+            ))
+            .child(toolbar_btn(
+                "btn-save-as",
+                "Save As",
+                false,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.save_notebook_as_dialog(cx);
                 }),
             ))
             .child(self.render_kernel_status_pill(p, cx))

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-pub use envs::{EnvKind, EnvScope, PythonEnv, resolve_new_venv_target};
+pub use envs::{EnvKind, PythonEnv, mellus_envs_root_dir, resolve_new_venv_target};
 
 use crate::notebook::CellOutput;
 
@@ -57,7 +57,7 @@ pub(crate) enum KernelCommand {
     },
     CreateVenv {
         name: String,
-        scope: EnvScope,
+        parent_dir: PathBuf,
         base_dir: PathBuf,
     },
     DeleteVenv {
@@ -120,10 +120,10 @@ impl KernelHandle {
         let _ = self.cmd_tx.send(KernelCommand::SelectEnv { env });
     }
 
-    pub fn create_venv(&self, name: String, scope: EnvScope, base_dir: PathBuf) {
+    pub fn create_venv(&self, name: String, parent_dir: PathBuf, base_dir: PathBuf) {
         let _ = self.cmd_tx.send(KernelCommand::CreateVenv {
             name,
-            scope,
+            parent_dir,
             base_dir,
         });
     }

@@ -1,3 +1,4 @@
+pub mod files;
 mod ipynb;
 
 pub use ipynb::{convert_media, strip_ansi};
