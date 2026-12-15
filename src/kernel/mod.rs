@@ -38,6 +38,8 @@ pub enum KernelEvent {
 pub(crate) enum KernelCommand {
     Start,
     Execute { cell_id: String, code: String },
+    Interrupt,
+    Restart,
     Shutdown,
 }
 
@@ -78,6 +80,14 @@ impl KernelHandle {
 
     pub fn execute(&self, cell_id: String, code: String) {
         let _ = self.cmd_tx.send(KernelCommand::Execute { cell_id, code });
+    }
+
+    pub fn interrupt(&self) {
+        let _ = self.cmd_tx.send(KernelCommand::Interrupt);
+    }
+
+    pub fn restart(&self) {
+        let _ = self.cmd_tx.send(KernelCommand::Restart);
     }
 
     pub fn shutdown(&self) {
