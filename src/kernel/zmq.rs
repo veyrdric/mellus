@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use jupyter_protocol::{
     ConnectionInfo, ExecuteRequest, ExecutionState, InterruptRequest, JupyterMessage,
     JupyterMessageContent, StreamContent, Transport,
@@ -14,11 +14,12 @@ use jupyter_zmq_client::{
     create_client_shell_connection_with_identity, list_kernelspecs, peek_ports,
     peer_identity_for_session,
 };
-use tokio::process::Child;
+use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use super::envs::{self, PythonEnv};
 use super::{KernelCommand, KernelEvent, KernelStatus};
 use crate::notebook::{CellOutput, convert_media};
 
@@ -54,7 +55,7 @@ async fn interrupt_kernel(rk: &RunningKernel) {
 
     #[cfg(unix)]
     if let Some(pid) = rk.child.id() {
-        let _ = tokio::process::Command::new("kill")
+        let _ = Command::new("kill")
             .args(["-INT", &pid.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -67,73 +68,244 @@ async fn interrupt_kernel(rk: &RunningKernel) {
     let _ = rk.control_tx.send(());
 }
 
+async fn launch_and_report(
+    env: &PythonEnv,
+    evt_tx: &mpsc::UnboundedSender<KernelEvent>,
+) -> Option<RunningKernel> {
+    let _ = evt_tx.send(KernelEvent::Status {
+        status: KernelStatus::Starting,
+        kernel_name: Some(env.name.clone()),
+    });
+    match start_kernel_for_env(env, evt_tx.clone()).await {
+        Ok((rk, name)) => {
+            let _ = evt_tx.send(KernelEvent::Status {
+                status: KernelStatus::Idle,
+                kernel_name: Some(name),
+            });
+            Some(rk)
+        }
+        Err(err) => {
+            let _ = evt_tx.send(KernelEvent::Status {
+                status: KernelStatus::Error(err.to_string()),
+                kernel_name: None,
+            });
+            None
+        }
+    }
+}
+
 pub(crate) async fn kernel_actor(
     mut cmd_rx: mpsc::UnboundedReceiver<KernelCommand>,
     evt_tx: mpsc::UnboundedSender<KernelEvent>,
 ) {
     let mut running: Option<RunningKernel> = None;
+    let mut selected_env: Option<PythonEnv> = None;
+    let mut last_base_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
-            KernelCommand::Start => {
+            KernelCommand::Start { base_dir } => {
+                last_base_dir = base_dir.clone();
                 if running.is_some() {
                     continue;
                 }
-                let _ = evt_tx.send(KernelEvent::Status {
-                    status: KernelStatus::Starting,
-                    kernel_name: None,
+                let discovered = envs::discover_envs(&base_dir).await;
+                let uv = envs::has_uv().await;
+                let best = envs::pick_best_env(&discovered);
+                selected_env = best.clone();
+
+                let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                    envs: discovered,
+                    active_id: selected_env.as_ref().map(|e| e.id.clone()),
+                    has_uv: uv,
                 });
-                match start_python_kernel(evt_tx.clone()).await {
-                    Ok((rk, name)) => {
-                        running = Some(rk);
-                        let _ = evt_tx.send(KernelEvent::Status {
-                            status: KernelStatus::Idle,
-                            kernel_name: Some(name),
+
+                if let Some(ref env) = selected_env {
+                    running = launch_and_report(env, &evt_tx).await;
+                } else {
+                    let _ = evt_tx.send(KernelEvent::Status {
+                        status: KernelStatus::Error(
+                            "No Python environment with ipykernel found".to_string(),
+                        ),
+                        kernel_name: None,
+                    });
+                }
+            }
+            KernelCommand::RefreshEnvs { base_dir } => {
+                last_base_dir = base_dir.clone();
+                let discovered = envs::discover_envs(&base_dir).await;
+                let uv = envs::has_uv().await;
+                let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                    envs: discovered,
+                    active_id: selected_env.as_ref().map(|e| e.id.clone()),
+                    has_uv: uv,
+                });
+            }
+            KernelCommand::SelectEnv { env } => {
+                if let Some(rk) = running.take() {
+                    stop_kernel(rk).await;
+                }
+                selected_env = Some(env.clone());
+                let discovered = envs::discover_envs(&last_base_dir).await;
+                let uv = envs::has_uv().await;
+                let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                    envs: discovered,
+                    active_id: Some(env.id.clone()),
+                    has_uv: uv,
+                });
+
+                if env.has_ipykernel {
+                    running = launch_and_report(&env, &evt_tx).await;
+                } else {
+                    let _ = evt_tx.send(KernelEvent::Status {
+                        status: KernelStatus::Error(format!(
+                            "{} does not have ipykernel installed",
+                            env.name
+                        )),
+                        kernel_name: Some(env.name),
+                    });
+                }
+            }
+            KernelCommand::CreateVenv {
+                name,
+                scope,
+                base_dir,
+            } => {
+                last_base_dir = base_dir.clone();
+                let uv = envs::has_uv().await;
+                let tool = if uv { "uv" } else { "python3 -m venv" };
+                let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                    "Creating env with {tool}…"
+                ))));
+
+                match envs::create_named_venv(&name, scope, &base_dir).await {
+                    Ok(new_env) => {
+                        if let Some(rk) = running.take() {
+                            stop_kernel(rk).await;
+                        }
+                        selected_env = Some(new_env.clone());
+                        let discovered = envs::discover_envs(&base_dir).await;
+                        let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                            envs: discovered,
+                            active_id: Some(new_env.id.clone()),
+                            has_uv: uv,
                         });
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(None));
+                        running = launch_and_report(&new_env, &evt_tx).await;
                     }
                     Err(err) => {
-                        let _ = evt_tx.send(KernelEvent::Status {
-                            status: KernelStatus::Error(err.to_string()),
-                            kernel_name: None,
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                            "Env setup failed: {err}"
+                        ))));
+                    }
+                }
+            }
+            KernelCommand::DeleteVenv { env, base_dir } => {
+                last_base_dir = base_dir.clone();
+                let was_active = selected_env
+                    .as_ref()
+                    .is_some_and(|active| active.id == env.id);
+                if was_active {
+                    if let Some(rk) = running.take() {
+                        stop_kernel(rk).await;
+                    }
+                    selected_env = None;
+                }
+
+                match envs::delete_venv(&env).await {
+                    Ok(()) => {
+                        let discovered = envs::discover_envs(&base_dir).await;
+                        let uv = envs::has_uv().await;
+                        let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                            envs: discovered,
+                            active_id: selected_env.as_ref().map(|e| e.id.clone()),
+                            has_uv: uv,
                         });
+                        if was_active {
+                            let _ = evt_tx.send(KernelEvent::Status {
+                                status: KernelStatus::Disconnected,
+                                kernel_name: None,
+                            });
+                        }
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(None));
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                            "Delete failed: {err}"
+                        ))));
+                    }
+                }
+            }
+            KernelCommand::InstallIpykernel { mut env, base_dir } => {
+                last_base_dir = base_dir.clone();
+                let uv = envs::has_uv().await;
+                let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                    "Installing ipykernel in {}…",
+                    env.name
+                ))));
+
+                match envs::install_ipykernel(&env).await {
+                    Ok(()) => {
+                        env.has_ipykernel = true;
+                        if let Some(rk) = running.take() {
+                            stop_kernel(rk).await;
+                        }
+                        selected_env = Some(env.clone());
+                        let discovered = envs::discover_envs(&base_dir).await;
+                        let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                            envs: discovered,
+                            active_id: Some(env.id.clone()),
+                            has_uv: uv,
+                        });
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(None));
+                        running = launch_and_report(&env, &evt_tx).await;
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                            "Install failed: {err}"
+                        ))));
                     }
                 }
             }
             KernelCommand::Execute { cell_id, code } => {
                 if running.is_none() {
-                    let _ = evt_tx.send(KernelEvent::Status {
-                        status: KernelStatus::Starting,
-                        kernel_name: None,
-                    });
-                    match start_python_kernel(evt_tx.clone()).await {
-                        Ok((rk, name)) => {
-                            running = Some(rk);
-                            let _ = evt_tx.send(KernelEvent::Status {
-                                status: KernelStatus::Idle,
-                                kernel_name: Some(name),
-                            });
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            let _ = evt_tx.send(KernelEvent::Status {
-                                status: KernelStatus::Error(msg.clone()),
-                                kernel_name: None,
-                            });
-                            let _ = evt_tx.send(KernelEvent::Output {
-                                cell_id: cell_id.clone(),
-                                output: CellOutput::Error {
-                                    ename: "KernelError".into(),
-                                    evalue: msg,
-                                    traceback: vec![
-                                        "Install a Python Jupyter kernel with:".into(),
-                                        "  pip install ipykernel".into(),
-                                        "  python -m ipykernel install --user".into(),
-                                    ],
-                                },
-                            });
-                            let _ = evt_tx.send(KernelEvent::ExecutionDone { cell_id });
-                            continue;
-                        }
+                    if selected_env.is_none() {
+                        let discovered = envs::discover_envs(&last_base_dir).await;
+                        let uv = envs::has_uv().await;
+                        selected_env = envs::pick_best_env(&discovered);
+                        let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                            envs: discovered,
+                            active_id: selected_env.as_ref().map(|e| e.id.clone()),
+                            has_uv: uv,
+                        });
+                    }
+
+                    if let Some(ref env) = selected_env
+                        && env.has_ipykernel
+                    {
+                        running = launch_and_report(env, &evt_tx).await;
+                    }
+
+                    if running.is_none() {
+                        let msg = "No Python environment with ipykernel is ready.".to_string();
+                        let _ = evt_tx.send(KernelEvent::Status {
+                            status: KernelStatus::Error(msg.clone()),
+                            kernel_name: None,
+                        });
+                        let _ = evt_tx.send(KernelEvent::Output {
+                            cell_id: cell_id.clone(),
+                            output: CellOutput::Error {
+                                ename: "KernelError".into(),
+                                evalue: msg,
+                                traceback: vec![
+                                    "Click the kernel status pill in the top-right toolbar to:".into(),
+                                    "  • Create a Python environment automatically (1 click), or".into(),
+                                    "  • Select an existing .venv / conda / system Python and install ipykernel.".into(),
+                                ],
+                            },
+                        });
+                        let _ = evt_tx.send(KernelEvent::ExecutionDone { cell_id });
+                        continue;
                     }
                 }
 
@@ -151,24 +323,28 @@ pub(crate) async fn kernel_actor(
                 if let Some(rk) = running.take() {
                     stop_kernel(rk).await;
                 }
-                let _ = evt_tx.send(KernelEvent::Status {
-                    status: KernelStatus::Starting,
-                    kernel_name: None,
-                });
-                match start_python_kernel(evt_tx.clone()).await {
-                    Ok((rk, name)) => {
-                        running = Some(rk);
-                        let _ = evt_tx.send(KernelEvent::Status {
-                            status: KernelStatus::Idle,
-                            kernel_name: Some(name),
-                        });
-                    }
-                    Err(err) => {
-                        let _ = evt_tx.send(KernelEvent::Status {
-                            status: KernelStatus::Error(err.to_string()),
-                            kernel_name: None,
-                        });
-                    }
+                if selected_env.is_none() {
+                    let discovered = envs::discover_envs(&last_base_dir).await;
+                    let uv = envs::has_uv().await;
+                    selected_env = envs::pick_best_env(&discovered);
+                    let _ = evt_tx.send(KernelEvent::EnvsUpdated {
+                        envs: discovered,
+                        active_id: selected_env.as_ref().map(|e| e.id.clone()),
+                        has_uv: uv,
+                    });
+                }
+
+                if let Some(ref env) = selected_env
+                    && env.has_ipykernel
+                {
+                    running = launch_and_report(env, &evt_tx).await;
+                } else {
+                    let _ = evt_tx.send(KernelEvent::Status {
+                        status: KernelStatus::Error(
+                            "No Python environment with ipykernel found".to_string(),
+                        ),
+                        kernel_name: None,
+                    });
                 }
             }
             KernelCommand::Shutdown => {
@@ -184,23 +360,10 @@ pub(crate) async fn kernel_actor(
     }
 }
 
-async fn start_python_kernel(
+async fn start_kernel_for_env(
+    env: &PythonEnv,
     evt_tx: mpsc::UnboundedSender<KernelEvent>,
 ) -> Result<(RunningKernel, String)> {
-    let specs = list_kernelspecs().await;
-    let spec = specs
-        .iter()
-        .find(|s| s.kernelspec.language.eq_ignore_ascii_case("python"))
-        .or_else(|| specs.first())
-        .cloned()
-        .context("No Jupyter kernelspec found. Run: pip install ipykernel && python -m ipykernel install --user")?;
-
-    let display_name = spec.kernelspec.display_name.clone();
-    let interrupt_mode = spec
-        .kernelspec
-        .interrupt_mode
-        .clone()
-        .unwrap_or_else(|| "signal".to_string());
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let ports = peek_ports(ip, 5)
         .await
@@ -217,14 +380,44 @@ async fn start_python_kernel(
         hb_port: ports[4],
         key: Uuid::new_v4().to_string(),
         signature_scheme: "hmac-sha256".to_string(),
-        kernel_name: Some(spec.kernel_name.clone()),
+        kernel_name: env.kernelspec_name.clone(),
     };
 
     let conn_file = std::env::temp_dir().join(format!("mellus-kernel-{}.json", Uuid::new_v4()));
     let conn_json = serde_json::to_string_pretty(&conn_info)?;
     std::fs::write(&conn_file, conn_json)?;
 
-    let mut command = spec.command(&conn_file, None, None)?;
+    let (mut command, display_name, interrupt_mode) = if let Some(ref python_path) = env.python_path
+    {
+        let mut cmd = Command::new(python_path);
+        cmd.args([
+            "-m",
+            "ipykernel_launcher",
+            "-f",
+            &conn_file.to_string_lossy(),
+        ]);
+        (cmd, env.name.clone(), "signal".to_string())
+    } else if let Some(ref spec_name) = env.kernelspec_name {
+        let specs = list_kernelspecs().await;
+        let spec = specs
+            .into_iter()
+            .find(|s| s.kernel_name == *spec_name)
+            .with_context(|| format!("Kernelspec '{spec_name}' is no longer available"))?;
+        let display = spec.kernelspec.display_name.clone();
+        let mode = spec
+            .kernelspec
+            .interrupt_mode
+            .clone()
+            .unwrap_or_else(|| "signal".to_string());
+        let cmd = spec.command(&conn_file, None, None)?;
+        (cmd, display, mode)
+    } else {
+        bail!(
+            "Environment '{}' has neither a python path nor a kernelspec",
+            env.name
+        );
+    };
+
     command
         .env("MPLBACKEND", "module://matplotlib_inline.backend_inline")
         .stdout(std::process::Stdio::null())
