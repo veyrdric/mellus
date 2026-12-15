@@ -1,4 +1,5 @@
 mod cell;
+mod kernel_panel;
 mod output;
 mod settings;
 mod toolbar;
@@ -10,11 +11,11 @@ use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::EditorState;
+use gpui_component::input::{EditorState, InputState};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::kernel::{KernelEvent, KernelHandle, KernelStatus};
+use crate::kernel::{EnvScope, KernelEvent, KernelHandle, KernelStatus, PythonEnv};
 use crate::notebook::{CellKind, CellOutput, CellRecord, NotebookDoc};
 use crate::theme::{NamedTheme, Palette, all_themes, apply_palette, default_palette};
 
@@ -34,10 +35,17 @@ pub struct MellusApp {
     pub(super) kernel: KernelHandle,
     pub(super) kernel_status: KernelStatus,
     pub(super) kernel_name: Option<String>,
+    pub(super) envs: Vec<PythonEnv>,
+    pub(super) active_env_id: Option<String>,
+    pub(super) has_uv: bool,
+    pub(super) env_setup_status: Option<String>,
+    pub(super) new_env_name: Entity<InputState>,
+    pub(super) new_env_scope: EnvScope,
     pub(super) status_message: Option<String>,
     pub(super) themes: Vec<NamedTheme>,
     pub(super) active_theme: usize,
     pub(super) settings_open: bool,
+    pub(super) kernel_panel_open: bool,
 }
 
 impl MellusApp {
@@ -79,7 +87,22 @@ impl MellusApp {
         })
         .detach();
 
-        kernel.start();
+        let base_dir = notebook
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        kernel.start(base_dir);
+
+        let new_env_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data-science"));
+        let new_env_scope = if notebook.path.is_some() {
+            EnvScope::Local
+        } else {
+            EnvScope::Global
+        };
 
         Self {
             notebook,
@@ -88,10 +111,17 @@ impl MellusApp {
             kernel,
             kernel_status: KernelStatus::Disconnected,
             kernel_name: None,
+            envs: Vec::new(),
+            active_env_id: None,
+            has_uv: false,
+            env_setup_status: None,
+            new_env_name,
+            new_env_scope,
             status_message: None,
             themes: all_themes(),
             active_theme: 0,
             settings_open: false,
+            kernel_panel_open: false,
         }
     }
 
@@ -158,10 +188,11 @@ impl MellusApp {
             } => {
                 match &status {
                     KernelStatus::Idle => {
-                        if matches!(
-                            self.status_message.as_deref(),
-                            Some("Interrupting kernel…" | "Restarting kernel…")
-                        ) {
+                        if let Some(msg) = self.status_message.as_deref()
+                            && (matches!(msg, "Interrupting kernel…" | "Restarting kernel…")
+                                || msg.starts_with("Switching to ")
+                                || msg.starts_with("No kernel"))
+                        {
                             self.status_message = None;
                         }
                     }
@@ -183,6 +214,18 @@ impl MellusApp {
                 if let Some(name) = kernel_name {
                     self.kernel_name = Some(name);
                 }
+            }
+            KernelEvent::EnvsUpdated {
+                envs,
+                active_id,
+                has_uv,
+            } => {
+                self.envs = envs;
+                self.active_env_id = active_id;
+                self.has_uv = has_uv;
+            }
+            KernelEvent::SetupStatus(msg) => {
+                self.env_setup_status = msg;
             }
             KernelEvent::Output { cell_id, output } => {
                 if let Some(cell) = self.cells.iter_mut().find(|c| c.id == cell_id) {
@@ -279,6 +322,52 @@ impl MellusApp {
         cx.notify();
     }
 
+    pub(super) fn notebook_base_dir(&self) -> PathBuf {
+        self.notebook
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    }
+
+    pub(super) fn refresh_envs(&mut self, cx: &mut Context<Self>) {
+        self.kernel.refresh_envs(self.notebook_base_dir());
+        cx.notify();
+    }
+
+    pub(super) fn select_env(&mut self, env: PythonEnv, cx: &mut Context<Self>) {
+        for cell in &mut self.cells {
+            cell.running = false;
+            cell.execution_count = None;
+        }
+        self.active_env_id = Some(env.id.clone());
+        self.status_message = Some(format!("Switching to {}…", env.name));
+        self.kernel.select_env(env);
+        cx.notify();
+    }
+
+    pub(super) fn create_env_from_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_env_name.read(cx).value().to_string();
+        let base_dir = self.notebook_base_dir();
+        self.kernel.create_venv(name, self.new_env_scope, base_dir);
+        self.new_env_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn delete_env(&mut self, env: PythonEnv, cx: &mut Context<Self>) {
+        self.kernel.delete_venv(env, self.notebook_base_dir());
+        cx.notify();
+    }
+
+    pub(super) fn install_ipykernel_in_env(&mut self, env: PythonEnv, cx: &mut Context<Self>) {
+        self.kernel.install_ipykernel(env, self.notebook_base_dir());
+        cx.notify();
+    }
+
     pub(super) fn restart_and_run_all(&mut self, cx: &mut Context<Self>) {
         for cell in &mut self.cells {
             cell.running = false;
@@ -331,9 +420,13 @@ impl Render for MellusApp {
             .enumerate()
             .map(|(idx, cell)| self.render_cell(idx, cell, cx).into_any_element())
             .collect();
-        let settings = self
-            .settings_open
-            .then(|| self.render_settings_panel(cx).into_any_element());
+        let side_panel = if self.kernel_panel_open {
+            Some(self.render_kernel_panel(cx).into_any_element())
+        } else if self.settings_open {
+            Some(self.render_settings_panel(cx).into_any_element())
+        } else {
+            None
+        };
 
         div()
             .size_full()
@@ -368,7 +461,7 @@ impl Render for MellusApp {
                                     .children(cell_views),
                             ),
                     )
-                    .when_some(settings, |el, panel| el.child(panel)),
+                    .when_some(side_panel, |el, panel| el.child(panel)),
             )
     }
 }

@@ -1,9 +1,13 @@
+pub mod envs;
 mod zmq;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
+
+pub use envs::{EnvKind, EnvScope, PythonEnv, resolve_new_venv_target};
 
 use crate::notebook::CellOutput;
 
@@ -22,6 +26,12 @@ pub enum KernelEvent {
         status: KernelStatus,
         kernel_name: Option<String>,
     },
+    EnvsUpdated {
+        envs: Vec<PythonEnv>,
+        active_id: Option<String>,
+        has_uv: bool,
+    },
+    SetupStatus(Option<String>),
     Output {
         cell_id: String,
         output: CellOutput,
@@ -36,8 +46,32 @@ pub enum KernelEvent {
 }
 
 pub(crate) enum KernelCommand {
-    Start,
-    Execute { cell_id: String, code: String },
+    Start {
+        base_dir: PathBuf,
+    },
+    RefreshEnvs {
+        base_dir: PathBuf,
+    },
+    SelectEnv {
+        env: PythonEnv,
+    },
+    CreateVenv {
+        name: String,
+        scope: EnvScope,
+        base_dir: PathBuf,
+    },
+    DeleteVenv {
+        env: PythonEnv,
+        base_dir: PathBuf,
+    },
+    InstallIpykernel {
+        env: PythonEnv,
+        base_dir: PathBuf,
+    },
+    Execute {
+        cell_id: String,
+        code: String,
+    },
     Interrupt,
     Restart,
     Shutdown,
@@ -74,8 +108,36 @@ impl KernelHandle {
         ))
     }
 
-    pub fn start(&self) {
-        let _ = self.cmd_tx.send(KernelCommand::Start);
+    pub fn start(&self, base_dir: PathBuf) {
+        let _ = self.cmd_tx.send(KernelCommand::Start { base_dir });
+    }
+
+    pub fn refresh_envs(&self, base_dir: PathBuf) {
+        let _ = self.cmd_tx.send(KernelCommand::RefreshEnvs { base_dir });
+    }
+
+    pub fn select_env(&self, env: PythonEnv) {
+        let _ = self.cmd_tx.send(KernelCommand::SelectEnv { env });
+    }
+
+    pub fn create_venv(&self, name: String, scope: EnvScope, base_dir: PathBuf) {
+        let _ = self.cmd_tx.send(KernelCommand::CreateVenv {
+            name,
+            scope,
+            base_dir,
+        });
+    }
+
+    pub fn delete_venv(&self, env: PythonEnv, base_dir: PathBuf) {
+        let _ = self
+            .cmd_tx
+            .send(KernelCommand::DeleteVenv { env, base_dir });
+    }
+
+    pub fn install_ipykernel(&self, env: PythonEnv, base_dir: PathBuf) {
+        let _ = self
+            .cmd_tx
+            .send(KernelCommand::InstallIpykernel { env, base_dir });
     }
 
     pub fn execute(&self, cell_id: String, code: String) {

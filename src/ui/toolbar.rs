@@ -159,11 +159,16 @@ impl MellusApp {
                     this.save_notebook(cx);
                 }),
             ))
-            .child(self.render_kernel_status_pill(p))
+            .child(self.render_kernel_status_pill(p, cx))
             .child(self.render_settings_toggle(p, cx))
     }
 
-    fn render_kernel_status_pill(&self, p: Palette) -> impl IntoElement + use<> {
+    fn render_kernel_status_pill(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active = self.kernel_panel_open;
         let (dot_color, kernel_label) = match &self.kernel_status {
             KernelStatus::Idle => (
                 p.success,
@@ -174,19 +179,34 @@ impl MellusApp {
             KernelStatus::Busy => (p.accent, "Running…".to_string()),
             KernelStatus::Starting => (p.warning, "Starting kernel…".to_string()),
             KernelStatus::Disconnected => (p.text_dim, "No kernel".to_string()),
-            KernelStatus::Error(_) => (p.error, "No ipykernel".to_string()),
+            KernelStatus::Error(_) => (p.error, "Select / Create Env".to_string()),
         };
 
         div()
+            .id("btn-kernel-pill")
             .flex()
             .items_center()
             .gap(px(6.))
             .px(px(10.))
             .py(px(4.))
             .rounded(px(8.))
-            .bg(p.cell_bg)
+            .cursor_pointer()
+            .bg(if active {
+                p.surface_elevated
+            } else {
+                p.cell_bg
+            })
             .border_1()
-            .border_color(p.border)
+            .border_color(if active { p.border_active } else { p.border })
+            .hover(move |s| s.bg(p.surface_elevated).border_color(p.border_active))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.kernel_panel_open = !this.kernel_panel_open;
+                if this.kernel_panel_open {
+                    this.settings_open = false;
+                    this.refresh_envs(cx);
+                }
+                cx.notify();
+            }))
             .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(dot_color))
             .child(div().text_xs().text_color(p.text_muted).child(kernel_label))
     }
@@ -216,6 +236,9 @@ impl MellusApp {
             .hover(move |s| s.bg(p.surface_elevated).text_color(p.text))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings_open = !this.settings_open;
+                if this.settings_open {
+                    this.kernel_panel_open = false;
+                }
                 cx.notify();
             }))
             .child("⚙")
