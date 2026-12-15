@@ -100,8 +100,9 @@ impl MellusApp {
         };
         let typed_name = self.new_env_name.read(cx).value().to_string();
         let (target_dir, _, _) =
-            resolve_new_venv_target(&typed_name, self.new_env_scope, &self.notebook_base_dir());
+            resolve_new_venv_target(&typed_name, &self.env_target_parent_dir());
         let path_preview = format!("Path: {}", target_dir.display());
+        let has_custom_folder = self.custom_env_parent.is_some();
 
         div()
             .p(px(10.))
@@ -114,10 +115,59 @@ impl MellusApp {
             .gap(px(8.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(p.text_muted)
-                    .child("NEW ENVIRONMENT"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(p.text_muted)
+                            .child("NEW ENVIRONMENT"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id("btn-pick-env-folder")
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(p.surface)
+                                    .text_color(p.text_muted)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .hover(move |s| {
+                                        s.border_color(p.border_active).text_color(p.text)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pick_env_folder_dialog(cx);
+                                    }))
+                                    .child("Folder…"),
+                            )
+                            .when(has_custom_folder, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-reset-env-folder")
+                                        .px(px(5.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .text_color(p.text_dim)
+                                        .hover(move |s| s.bg(p.surface).text_color(p.text))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_custom_env_folder(cx);
+                                        }))
+                                        .child("×"),
+                                )
+                            }),
+                    ),
             )
             .child(Input::new(&self.new_env_name))
             .child(

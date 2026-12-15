@@ -6,12 +6,6 @@ use anyhow::{Context, Result, bail};
 use jupyter_zmq_client::list_kernelspecs;
 use tokio::process::Command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnvScope {
-    Global,
-    Local,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvKind {
     LocalVenv,
@@ -118,7 +112,7 @@ pub async fn has_uv() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-pub async fn discover_envs(base_dir: &Path) -> Vec<PythonEnv> {
+pub async fn discover_envs(base_dir: &Path, extra_dirs: &[PathBuf]) -> Vec<PythonEnv> {
     let mut envs = Vec::new();
     let mut seen_pythons: HashSet<PathBuf> = HashSet::new();
 
@@ -153,6 +147,16 @@ pub async fn discover_envs(base_dir: &Path) -> Vec<PythonEnv> {
             .collect();
         custom_locals.sort_by(|a, b| a.0.cmp(&b.0));
         local_candidates.extend(custom_locals);
+    }
+    for extra in extra_dirs {
+        if extra.is_dir() {
+            let label = extra
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("env")
+                .to_string();
+            local_candidates.push((label, extra.clone()));
+        }
     }
 
     for (label, venv_dir) in local_candidates {
@@ -283,47 +287,33 @@ pub fn pick_best_env(envs: &[PythonEnv]) -> Option<PythonEnv> {
     envs.iter().find(|e| e.has_ipykernel).cloned()
 }
 
-pub fn resolve_new_venv_target(
-    raw_name: &str,
-    scope: EnvScope,
-    base_dir: &Path,
-) -> (PathBuf, String, EnvKind) {
-    match scope {
-        EnvScope::Global => {
-            let clean = sanitize_env_name(raw_name);
-            let dir = mellus_envs_root_dir().join(&clean);
-            (dir, clean, EnvKind::GlobalVenv)
-        }
-        EnvScope::Local => {
-            let trimmed = raw_name.trim();
-            if trimmed.is_empty() || trimmed == ".venv" || trimmed == "venv" {
-                let proj = base_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty());
-                let label = match proj {
-                    Some(p) => format!("{p} (.venv)"),
-                    None => ".venv".to_string(),
-                };
-                (base_dir.join(".venv"), label, EnvKind::LocalVenv)
-            } else {
-                let clean = sanitize_env_name(trimmed);
-                (
-                    base_dir.join(format!(".venv-{clean}")),
-                    clean,
-                    EnvKind::LocalVenv,
-                )
-            }
-        }
+pub fn resolve_new_venv_target(raw_name: &str, parent_dir: &Path) -> (PathBuf, String, EnvKind) {
+    let is_mellus_root = parent_dir == mellus_envs_root_dir();
+    let trimmed = raw_name.trim();
+
+    if is_mellus_root {
+        let clean = sanitize_env_name(trimmed);
+        return (parent_dir.join(&clean), clean, EnvKind::GlobalVenv);
+    }
+
+    if trimmed.is_empty() || trimmed == ".venv" || trimmed == "venv" {
+        let folder_label = parent_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty());
+        let label = match folder_label {
+            Some(f) => format!("{f} (.venv)"),
+            None => ".venv".to_string(),
+        };
+        (parent_dir.join(".venv"), label, EnvKind::LocalVenv)
+    } else {
+        let clean = sanitize_env_name(trimmed);
+        (parent_dir.join(&clean), clean, EnvKind::LocalVenv)
     }
 }
 
-pub async fn create_named_venv(
-    raw_name: &str,
-    scope: EnvScope,
-    base_dir: &Path,
-) -> Result<PythonEnv> {
-    let (target_dir, display_name, kind) = resolve_new_venv_target(raw_name, scope, base_dir);
+pub async fn create_named_venv(raw_name: &str, parent_dir: &Path) -> Result<PythonEnv> {
+    let (target_dir, display_name, kind) = resolve_new_venv_target(raw_name, parent_dir);
 
     let python = venv_python_path(&target_dir);
     if python.exists() {
