@@ -156,6 +156,29 @@ impl MellusApp {
                 status,
                 kernel_name,
             } => {
+                match &status {
+                    KernelStatus::Idle => {
+                        if matches!(
+                            self.status_message.as_deref(),
+                            Some("Interrupting kernel…" | "Restarting kernel…")
+                        ) {
+                            self.status_message = None;
+                        }
+                    }
+                    KernelStatus::Error(_) => {
+                        self.status_message =
+                            Some("No kernel running — install ipykernel".to_string());
+                    }
+                    KernelStatus::Disconnected => {
+                        if matches!(
+                            self.status_message.as_deref(),
+                            Some("Interrupting kernel…" | "Restarting kernel…")
+                        ) {
+                            self.status_message = Some("No kernel running".to_string());
+                        }
+                    }
+                    KernelStatus::Starting | KernelStatus::Busy => {}
+                }
                 self.kernel_status = status;
                 if let Some(name) = kernel_name {
                     self.kernel_name = Some(name);
@@ -235,6 +258,35 @@ impl MellusApp {
                 self.run_cell(idx, cx);
             }
         }
+    }
+
+    pub(super) fn interrupt_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.kernel_status != KernelStatus::Busy {
+            return;
+        }
+        self.status_message = Some("Interrupting kernel…".to_string());
+        self.kernel.interrupt();
+        cx.notify();
+    }
+
+    pub(super) fn restart_kernel(&mut self, cx: &mut Context<Self>) {
+        for cell in &mut self.cells {
+            cell.running = false;
+            cell.execution_count = None;
+        }
+        self.status_message = Some("Restarting kernel…".to_string());
+        self.kernel.restart();
+        cx.notify();
+    }
+
+    pub(super) fn restart_and_run_all(&mut self, cx: &mut Context<Self>) {
+        for cell in &mut self.cells {
+            cell.running = false;
+            cell.execution_count = None;
+        }
+        self.status_message = Some("Restarting kernel…".to_string());
+        self.kernel.restart();
+        self.run_all(cx);
     }
 
     pub(super) fn save_notebook(&mut self, cx: &mut Context<Self>) {

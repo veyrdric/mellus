@@ -2,27 +2,69 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use jupyter_protocol::{
-    ConnectionInfo, ExecuteRequest, ExecutionState, JupyterMessage, JupyterMessageContent,
-    StreamContent, Transport,
+    ConnectionInfo, ExecuteRequest, ExecutionState, InterruptRequest, JupyterMessage,
+    JupyterMessageContent, StreamContent, Transport,
 };
 use jupyter_zmq_client::{
-    create_client_iopub_connection, create_client_shell_connection_with_identity, list_kernelspecs,
-    peek_ports, peer_identity_for_session,
+    create_client_control_connection, create_client_iopub_connection,
+    create_client_shell_connection_with_identity, list_kernelspecs, peek_ports,
+    peer_identity_for_session,
 };
 use tokio::process::Child;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{KernelCommand, KernelEvent, KernelStatus};
 use crate::notebook::{CellOutput, convert_media};
 
 struct RunningKernel {
-    _child: Child,
-    _conn_file: PathBuf,
-    shell_tx: mpsc::UnboundedSender<(String, String)>,
+    child: Child,
+    conn_file: PathBuf,
+    shell_tx: mpsc::UnboundedSender<(u64, String, String)>,
+    control_tx: mpsc::UnboundedSender<()>,
+    interrupt_mode: String,
+    generation: Arc<AtomicU64>,
+    iopub_task: JoinHandle<()>,
+    shell_task: JoinHandle<()>,
+    control_task: JoinHandle<()>,
+}
+
+async fn stop_kernel(mut rk: RunningKernel) {
+    rk.iopub_task.abort();
+    rk.shell_task.abort();
+    rk.control_task.abort();
+    let _ = rk.child.kill().await;
+    let _ = rk.child.wait().await;
+    let _ = std::fs::remove_file(&rk.conn_file);
+}
+
+async fn interrupt_kernel(rk: &RunningKernel) {
+    // Cancel any cells queued behind the currently executing one.
+    rk.generation.fetch_add(1, Ordering::SeqCst);
+
+    if rk.interrupt_mode.eq_ignore_ascii_case("message") {
+        let _ = rk.control_tx.send(());
+        return;
+    }
+
+    #[cfg(unix)]
+    if let Some(pid) = rk.child.id() {
+        let _ = tokio::process::Command::new("kill")
+            .args(["-INT", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+        return;
+    }
+
+    // Fallback (e.g. non-Unix or PID already gone): send interrupt_request on control socket.
+    let _ = rk.control_tx.send(());
 }
 
 pub(crate) async fn kernel_actor(
@@ -96,13 +138,42 @@ pub(crate) async fn kernel_actor(
                 }
 
                 if let Some(ref rk) = running {
-                    let _ = rk.shell_tx.send((cell_id, code));
+                    let run_gen = rk.generation.load(Ordering::SeqCst);
+                    let _ = rk.shell_tx.send((run_gen, cell_id, code));
+                }
+            }
+            KernelCommand::Interrupt => {
+                if let Some(ref rk) = running {
+                    interrupt_kernel(rk).await;
+                }
+            }
+            KernelCommand::Restart => {
+                if let Some(rk) = running.take() {
+                    stop_kernel(rk).await;
+                }
+                let _ = evt_tx.send(KernelEvent::Status {
+                    status: KernelStatus::Starting,
+                    kernel_name: None,
+                });
+                match start_python_kernel(evt_tx.clone()).await {
+                    Ok((rk, name)) => {
+                        running = Some(rk);
+                        let _ = evt_tx.send(KernelEvent::Status {
+                            status: KernelStatus::Idle,
+                            kernel_name: Some(name),
+                        });
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(KernelEvent::Status {
+                            status: KernelStatus::Error(err.to_string()),
+                            kernel_name: None,
+                        });
+                    }
                 }
             }
             KernelCommand::Shutdown => {
-                if let Some(mut rk) = running.take() {
-                    let _ = rk._child.kill().await;
-                    let _ = std::fs::remove_file(&rk._conn_file);
+                if let Some(rk) = running.take() {
+                    stop_kernel(rk).await;
                 }
                 let _ = evt_tx.send(KernelEvent::Status {
                     status: KernelStatus::Disconnected,
@@ -125,6 +196,11 @@ async fn start_python_kernel(
         .context("No Jupyter kernelspec found. Run: pip install ipykernel && python -m ipykernel install --user")?;
 
     let display_name = spec.kernelspec.display_name.clone();
+    let interrupt_mode = spec
+        .kernelspec
+        .interrupt_mode
+        .clone()
+        .unwrap_or_else(|| "signal".to_string());
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let ports = peek_ports(ip, 5)
         .await
@@ -165,15 +241,19 @@ async fn start_python_kernel(
     let mut iopub = create_client_iopub_connection(&conn_info, "", &session_id)
         .await
         .context("Failed to connect iopub ZMQ socket")?;
+    let mut control = create_client_control_connection(&conn_info, &session_id)
+        .await
+        .context("Failed to connect control ZMQ socket")?;
 
     // Track which msg_id belongs to which cell_id
     let cell_map: Arc<tokio::sync::Mutex<HashMap<String, String>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let generation = Arc::new(AtomicU64::new(0));
 
     // Spawn iopub listener
     let iopub_evt = evt_tx.clone();
     let iopub_map = cell_map.clone();
-    tokio::spawn(async move {
+    let iopub_task = tokio::spawn(async move {
         while let Ok(msg) = iopub.read().await {
             let parent_id = msg
                 .parent_header
@@ -262,10 +342,16 @@ async fn start_python_kernel(
     });
 
     // Spawn shell sender
-    let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<(String, String)>();
+    let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<(u64, String, String)>();
     let shell_map = cell_map.clone();
-    tokio::spawn(async move {
-        while let Some((cell_id, code)) = shell_rx.recv().await {
+    let shell_gen = generation.clone();
+    let shell_evt = evt_tx.clone();
+    let shell_task = tokio::spawn(async move {
+        while let Some((run_gen, cell_id, code)) = shell_rx.recv().await {
+            if run_gen < shell_gen.load(Ordering::SeqCst) {
+                let _ = shell_evt.send(KernelEvent::ExecutionDone { cell_id });
+                continue;
+            }
             let req = ExecuteRequest::new(code);
             let msg: JupyterMessage = req.into();
             let msg_id = msg.header.msg_id.clone();
@@ -276,11 +362,28 @@ async fn start_python_kernel(
         }
     });
 
+    // Spawn control sender (for message-based interrupts)
+    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<()>();
+    let control_task = tokio::spawn(async move {
+        while control_rx.recv().await.is_some() {
+            let msg: JupyterMessage = InterruptRequest {}.into();
+            if control.send(msg).await.is_ok() {
+                let _ = control.read().await;
+            }
+        }
+    });
+
     Ok((
         RunningKernel {
-            _child: child,
-            _conn_file: conn_file,
+            child,
+            conn_file,
             shell_tx,
+            control_tx,
+            interrupt_mode,
+            generation,
+            iopub_task,
+            shell_task,
+            control_task,
         },
         display_name,
     ))
