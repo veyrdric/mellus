@@ -387,7 +387,7 @@ impl MellusApp {
                     .gap(px(8.))
                     .child(
                         div()
-                            .font_family("Geist Mono")
+                            .font_family(crate::theme::mono_font())
                             .text_xs()
                             .text_color(p.text_muted)
                             .child(ver),
@@ -466,7 +466,7 @@ impl MellusApp {
                     .gap(px(8.))
                     .child(
                         div()
-                            .font_family("Geist Mono")
+                            .font_family(crate::theme::mono_font())
                             .text_xs()
                             .text_color(p.text_muted)
                             .child(pkg.version.clone()),
