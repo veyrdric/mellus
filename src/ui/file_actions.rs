@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use gpui::{App, Context, Window};
 
-use super::MellusApp;
+use super::{AppScreen, MellusApp};
 use crate::kernel::mellus_envs_root_dir;
-use crate::notebook::{CellRecord, NotebookDoc, files};
+use crate::notebook::{CellRecord, NotebookDoc, files, recent};
 
 impl MellusApp {
     pub(super) fn is_dirty(&self, cx: &App) -> bool {
@@ -53,25 +53,40 @@ impl MellusApp {
         cx.notify();
     }
 
+    pub(super) fn new_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = NotebookDoc::starter();
+        self.load_notebook_doc(doc, window, cx);
+        self.status_message = None;
+        cx.notify();
+    }
+
+    pub(super) fn open_notebook_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match NotebookDoc::load(&path) {
+            Ok(doc) => {
+                self.recent_notebooks = recent::record_recent(&path);
+                self.load_notebook_doc(doc, window, cx);
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Open error: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn open_notebook_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = files::prompt_open_notebook(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = prompt.await else {
                 return;
             };
-            match NotebookDoc::load(&path) {
-                Ok(doc) => {
-                    let _ = this.update_in(cx, |app, window, cx| {
-                        app.load_notebook_doc(doc, window, cx);
-                    });
-                }
-                Err(err) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.status_message = Some(format!("Open error: {err}"));
-                        cx.notify();
-                    });
-                }
-            }
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.open_notebook_path(path, window, cx);
+            });
         })
         .detach();
     }
@@ -86,6 +101,8 @@ impl MellusApp {
         self.notebook = doc;
         self.cells = cells;
         self.selected_cell = (!self.cells.is_empty()).then_some(0);
+        self.has_opened_notebook = true;
+        self.screen = AppScreen::Notebook;
         self.status_message = Some(format!("Opened {name}"));
         self.refresh_envs(cx);
         cx.notify();
@@ -128,6 +145,7 @@ impl MellusApp {
 
         match self.notebook.save(&target) {
             Ok(()) => {
+                self.recent_notebooks = recent::record_recent(&target);
                 self.notebook.path = Some(target);
                 self.status_message = Some(format!("Saved {}", self.notebook.display_name()));
             }

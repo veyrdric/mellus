@@ -316,6 +316,7 @@ pub async fn create_named_venv(
     raw_name: &str,
     parent_dir: &Path,
     template_packages: &[String],
+    extra_index_url: Option<&str>,
 ) -> Result<PythonEnv> {
     let (target_dir, display_name, kind) = resolve_new_venv_target(raw_name, parent_dir);
 
@@ -353,7 +354,7 @@ pub async fn create_named_venv(
     }
     to_install.extend(template_packages.iter().cloned());
 
-    super::packages::install_packages(&python, &to_install).await?;
+    super::packages::install_packages_with_index(&python, &to_install, extra_index_url).await?;
 
     Ok(PythonEnv {
         id: python.to_string_lossy().to_string(),

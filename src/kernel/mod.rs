@@ -9,7 +9,9 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 pub use envs::{EnvKind, PythonEnv, mellus_envs_root_dir, resolve_new_venv_target};
-pub use packages::{ALL_TEMPLATES, InstalledPackage, parse_package_specs};
+pub use packages::{
+    ALL_TEMPLATES, CatalogPackage, InstalledPackage, parse_package_specs, suggest_packages,
+};
 
 use crate::notebook::CellOutput;
 
@@ -66,6 +68,7 @@ pub(crate) enum KernelCommand {
         parent_dir: PathBuf,
         base_dir: PathBuf,
         packages: Vec<String>,
+        extra_index_url: Option<String>,
     },
     ListPackages {
         python_path: PathBuf,
@@ -144,12 +147,14 @@ impl KernelHandle {
         parent_dir: PathBuf,
         base_dir: PathBuf,
         packages: Vec<String>,
+        extra_index_url: Option<String>,
     ) {
         let _ = self.cmd_tx.send(KernelCommand::CreateVenv {
             name,
             parent_dir,
             base_dir,
             packages,
+            extra_index_url,
         });
     }
 

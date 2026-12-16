@@ -187,6 +187,7 @@ pub(crate) async fn kernel_actor(
                 parent_dir,
                 base_dir,
                 packages: template_pkgs,
+                extra_index_url,
             } => {
                 last_base_dir = base_dir.clone();
                 let uv = envs::has_uv().await;
@@ -196,7 +197,14 @@ pub(crate) async fn kernel_actor(
                     template_pkgs.len().max(1)
                 ))));
 
-                match envs::create_named_venv(&name, &parent_dir, &template_pkgs).await {
+                match envs::create_named_venv(
+                    &name,
+                    &parent_dir,
+                    &template_pkgs,
+                    extra_index_url.as_deref(),
+                )
+                .await
+                {
                     Ok(new_env) => {
                         if let Some(ref dir) = new_env.venv_dir
                             && !custom_env_dirs.contains(dir)
@@ -282,6 +290,10 @@ pub(crate) async fn kernel_actor(
             }
             KernelCommand::DeleteVenv { env, base_dir } => {
                 last_base_dir = base_dir.clone();
+                let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                    "Deleting {}…",
+                    env.name
+                ))));
                 let was_active = selected_env
                     .as_ref()
                     .is_some_and(|active| active.id == env.id);

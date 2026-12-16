@@ -7,7 +7,10 @@ use super::MellusApp;
 use crate::theme::NamedTheme;
 
 impl MellusApp {
-    pub(super) fn render_settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_settings_screen(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = self.palette();
         let active_idx = self.active_theme;
 
@@ -21,82 +24,68 @@ impl MellusApp {
             .collect();
 
         div()
-            .w(px(270.))
-            .h_full()
-            .bg(p.surface)
-            .border_l_1()
-            .border_color(p.border)
-            .p(px(16.))
+            .id("settings-screen")
+            .size_full()
+            .bg(p.bg)
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .child(self.render_subview_header("Themes & Settings", false, p, cx))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(28.))
+                    .py(px(28.))
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("Settings"),
-                    )
-                    .child(
-                        div()
-                            .id("btn-close-settings")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .text_xs()
-                            .cursor_pointer()
-                            .text_color(p.text_muted)
-                            .hover(move |s| s.bg(p.surface_elevated))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_open = false;
-                                cx.notify();
-                            }))
-                            .child("×"),
+                            .w_full()
+                            .max_w(px(540.))
+                            .mx_auto()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(p.text_muted)
+                                            .child("COLOR THEME"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-reload-themes")
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded(px(6.))
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .text_color(p.accent)
+                                            .hover(move |s| s.bg(p.surface_elevated))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reload_themes(cx);
+                                            }))
+                                            .child("↻ Reload custom themes"),
+                                    ),
+                            )
+                            .child(div().flex().flex_col().gap(px(8.)).children(theme_cards))
+                            .child(
+                                div()
+                                    .pt(px(12.))
+                                    .border_t_1()
+                                    .border_color(p.border)
+                                    .text_xs()
+                                    .text_color(p.text_dim)
+                                    .child("Custom JSON themes: ~/.config/mellus/themes/*.json"),
+                            ),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(p.text_muted)
-                            .child("Theme"),
-                    )
-                    .child(
-                        div()
-                            .id("btn-reload-themes")
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .text_xs()
-                            .cursor_pointer()
-                            .text_color(p.accent)
-                            .hover(move |s| s.bg(p.surface_elevated))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload_themes(cx);
-                            }))
-                            .child("Reload"),
-                    ),
-            )
-            .child(div().flex().flex_col().gap(px(8.)).children(theme_cards))
-            .child(
-                div()
-                    .mt_auto()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .text_xs()
-                    .text_color(p.text_dim)
-                    .child("Custom themes: ~/.config/mellus/themes/*.json"),
             )
     }
 }
@@ -114,8 +103,8 @@ fn render_theme_card(
     div()
         .id(SharedString::from(format!("theme-card-{idx}")))
         .w_full()
-        .px(px(10.))
-        .py(px(8.))
+        .px(px(14.))
+        .py(px(11.))
         .rounded(px(8.))
         .cursor_pointer()
         .bg(if selected {
@@ -139,7 +128,7 @@ fn render_theme_card(
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(p.text)
                         .child(theme.name.clone()),
@@ -150,7 +139,7 @@ fn render_theme_card(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(5.))
                 .child(swatch(tp.bg, p.border))
                 .child(swatch(tp.cell_bg, p.border))
                 .child(swatch(tp.accent, p.border))
@@ -160,8 +149,8 @@ fn render_theme_card(
 
 fn swatch(color: gpui::Rgba, border: gpui::Rgba) -> impl IntoElement {
     div()
-        .w(px(11.))
-        .h(px(11.))
+        .w(px(12.))
+        .h(px(12.))
         .rounded_full()
         .bg(color)
         .border_1()
