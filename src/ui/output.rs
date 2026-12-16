@@ -12,14 +12,14 @@ pub(super) fn render_output(output: &CellOutput, p: Palette) -> AnyElement {
     match output {
         CellOutput::Stream { is_stderr, text } => div()
             .w_full()
-            .font_family("Geist Mono")
+            .font_family(crate::theme::mono_font())
             .text_xs()
             .text_color(if *is_stderr { p.warning } else { p.text })
             .child(text.clone())
             .into_any_element(),
         CellOutput::PlainText(text) => div()
             .w_full()
-            .font_family("Geist Mono")
+            .font_family(crate::theme::mono_font())
             .text_xs()
             .text_color(p.accent_tertiary)
             .child(text.clone())
@@ -54,7 +54,7 @@ pub(super) fn render_output(output: &CellOutput, p: Palette) -> AnyElement {
                 .gap(px(4.))
                 .child(
                     div()
-                        .font_family("Geist Mono")
+                        .font_family(crate::theme::mono_font())
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(p.error)
@@ -63,7 +63,7 @@ pub(super) fn render_output(output: &CellOutput, p: Palette) -> AnyElement {
                 .when(!clean_tb.is_empty(), |el| {
                     el.child(
                         div()
-                            .font_family("Geist Mono")
+                            .font_family(crate::theme::mono_font())
                             .text_xs()
                             .text_color(p.text_muted)
                             .child(clean_tb),

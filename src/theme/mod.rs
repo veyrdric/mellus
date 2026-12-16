@@ -6,7 +6,71 @@ mod washi;
 
 pub use custom::{NamedTheme, load_custom_themes};
 
+use std::sync::OnceLock;
+
 use gpui::{Hsla, Rgba};
+
+pub fn mono_font() -> &'static str {
+    static FONT: OnceLock<String> = OnceLock::new();
+    FONT.get_or_init(|| resolve_system_font("monospace", default_mono_fallback()))
+        .as_str()
+}
+
+pub fn sans_font() -> &'static str {
+    static FONT: OnceLock<String> = OnceLock::new();
+    FONT.get_or_init(|| resolve_system_font("sans-serif", default_sans_fallback()))
+        .as_str()
+}
+
+fn default_mono_fallback() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "DejaVu Sans Mono"
+    }
+}
+
+fn default_sans_fallback() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "SF Pro Text"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "DejaVu Sans"
+    }
+}
+
+fn resolve_system_font(generic: &str, fallback: &str) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("fc-match")
+            .args(["-f", "%{family}", generic])
+            .output()
+            && out.status.success()
+        {
+            let family = String::from_utf8_lossy(&out.stdout);
+            if let Some(first) = family.split(',').next().map(str::trim)
+                && !first.is_empty()
+            {
+                return first.to_string();
+            }
+        }
+    }
+    let _ = generic;
+    fallback.to_string()
+}
 
 pub const fn hex(r: u8, g: u8, b: u8) -> Rgba {
     Rgba {
@@ -102,8 +166,8 @@ pub fn apply_palette(p: Palette, cx: &mut gpui::App) {
     theme.danger_foreground = Hsla::from(if p.is_dark { p.bg } else { p.cell_bg });
     theme.success = Hsla::from(p.success);
     theme.success_foreground = Hsla::from(if p.is_dark { p.bg } else { p.cell_bg });
-    theme.font_family = "Geist".into();
-    theme.mono_font_family = "Geist Mono".into();
+    theme.font_family = sans_font().into();
+    theme.mono_font_family = mono_font().into();
 
     // Align code editor surface, gutter, line numbers, and active line with the active palette.
     let mut hl = (*theme.highlight_theme).clone();

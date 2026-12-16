@@ -2,17 +2,20 @@ mod cell;
 mod file_actions;
 mod home;
 mod kernel_panel;
+mod markdown;
+mod outline;
 mod output;
 mod packages_section;
 mod settings;
 mod toolbar;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AppContext, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{EditorState, InputEvent, InputState};
 use tokio::sync::mpsc;
@@ -36,9 +39,14 @@ pub struct CellViewState {
     pub id: String,
     pub kind: CellKind,
     pub editor: Entity<EditorState>,
+    pub editing: bool,
     pub execution_count: Option<i32>,
     pub running: bool,
+    pub started_at: Option<Instant>,
+    pub last_duration: Option<Duration>,
     pub outputs: Vec<CellOutput>,
+    pub outputs_collapsed: bool,
+    pub section_collapsed: bool,
 }
 
 pub struct MellusApp {
@@ -66,6 +74,7 @@ pub struct MellusApp {
     pub(super) screen: AppScreen,
     pub(super) previous_screen: AppScreen,
     pub(super) has_opened_notebook: bool,
+    pub(super) notebook_scroll: ScrollHandle,
     pub(super) recent_notebooks: Vec<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
@@ -178,6 +187,7 @@ impl MellusApp {
             },
             previous_screen: AppScreen::Home,
             has_opened_notebook: opened_from_cli,
+            notebook_scroll: ScrollHandle::new(),
             recent_notebooks,
             _subscriptions: vec![pkg_sub],
         }
@@ -228,13 +238,19 @@ impl MellusApp {
                 .language(lang)
                 .default_value(rec.source.clone())
         });
+        let editing = rec.kind == CellKind::Code || rec.source.trim().is_empty();
         CellViewState {
             id: rec.id.clone(),
             kind: rec.kind,
             editor,
+            editing,
             execution_count: rec.execution_count,
             running: false,
+            started_at: None,
+            last_duration: None,
             outputs: rec.outputs.clone(),
+            outputs_collapsed: false,
+            section_collapsed: false,
         }
     }
 
@@ -308,6 +324,9 @@ impl MellusApp {
             KernelEvent::ExecutionDone { cell_id } => {
                 if let Some(cell) = self.cells.iter_mut().find(|c| c.id == cell_id) {
                     cell.running = false;
+                    if let Some(started) = cell.started_at.take() {
+                        cell.last_duration = Some(started.elapsed());
+                    }
                 }
             }
         }
@@ -357,9 +376,70 @@ impl MellusApp {
         }
         let code = cell.editor.read(cx).value().to_string();
         cell.outputs.clear();
+        cell.outputs_collapsed = false;
         cell.running = true;
+        cell.started_at = Some(Instant::now());
+        cell.last_duration = None;
         let id = cell.id.clone();
         self.kernel.execute(id, code);
+        cx.notify();
+    }
+
+    pub(super) fn set_markdown_editing(
+        &mut self,
+        idx: usize,
+        editing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cell) = self.cells.get_mut(idx)
+            && cell.kind == CellKind::Markdown
+        {
+            cell.editing = editing;
+            self.selected_cell = Some(idx);
+            if editing {
+                let handle = cell.editor.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_cell_outputs(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(cell) = self.cells.get_mut(idx) {
+            cell.outputs_collapsed = !cell.outputs_collapsed;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_cell_outputs(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(cell) = self.cells.get_mut(idx) {
+            cell.outputs.clear();
+            cell.outputs_collapsed = false;
+            cell.last_duration = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_section_collapse(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(cell) = self.cells.get_mut(idx) {
+            cell.section_collapsed = !cell.section_collapsed;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn jump_to_cell(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.cells.len() {
+            return;
+        }
+        // Uncollapse any collapsed ancestor section so the target cell is visible.
+        for c in self.cells[..idx].iter_mut() {
+            if c.section_collapsed {
+                c.section_collapsed = false;
+            }
+        }
+        self.selected_cell = Some(idx);
+        self.notebook_scroll.scroll_to_item(idx);
         cx.notify();
     }
 
@@ -489,12 +569,41 @@ impl MellusApp {
     fn render_notebook_screen(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = self.palette();
         let toolbar = self.render_toolbar(cx);
+        let cell_meta: Vec<(Option<u8>, bool)> = self
+            .cells
+            .iter()
+            .map(|c| {
+                let heading = if c.kind == CellKind::Markdown {
+                    markdown::section_heading(&c.editor.read(cx).value()).map(|(lvl, _)| lvl)
+                } else {
+                    None
+                };
+                (heading, c.section_collapsed)
+            })
+            .collect();
+        let (hidden, hidden_counts) = markdown::compute_hidden_cells(&cell_meta);
+
         let cell_views: Vec<_> = self
             .cells
             .iter()
             .enumerate()
-            .map(|(idx, cell)| self.render_cell(idx, cell, cx).into_any_element())
+            .filter(|(idx, _)| !hidden[*idx])
+            .map(|(idx, cell)| {
+                let meta = cell::CellRenderMeta {
+                    has_heading: cell_meta[idx].0.is_some(),
+                    hidden_count: hidden_counts[idx],
+                };
+                div()
+                    .w_full()
+                    .max_w(px(880.))
+                    .mx_auto()
+                    .pb(px(14.))
+                    .child(self.render_cell(idx, cell, meta, cx))
+                    .into_any_element()
+            })
             .collect();
+
+        let outline = self.render_outline_panel(cx);
 
         div()
             .size_full()
@@ -505,23 +614,31 @@ impl MellusApp {
             .child(toolbar)
             .child(
                 div()
-                    .id("notebook-scroll")
                     .flex_1()
                     .w_full()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .py(px(20.))
+                    .flex()
+                    .flex_row()
+                    .when_some(outline, |el, panel| el.child(panel))
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(920.))
-                            .mx_auto()
+                            .id("notebook-scroll")
+                            .track_scroll(&self.notebook_scroll)
+                            .flex_1()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .px(px(28.))
+                            .py(px(20.))
                             .flex()
                             .flex_col()
-                            .gap(px(14.))
                             .children(cell_views)
-                            .child(self.render_notebook_footer(p, cx)),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(880.))
+                                    .mx_auto()
+                                    .child(self.render_notebook_footer(p, cx)),
+                            ),
                     ),
             )
     }
