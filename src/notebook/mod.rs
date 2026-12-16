@@ -1,5 +1,6 @@
 pub mod files;
 mod ipynb;
+pub mod recent;
 
 pub use ipynb::{convert_media, strip_ansi};
 
@@ -56,21 +57,16 @@ impl NotebookDoc {
                 CellRecord {
                     id: Uuid::new_v4().to_string(),
                     kind: CellKind::Markdown,
-                    source: "# Mellus\n\nNative Jupyter notebook client written in Rust with GPUI.".into(),
+                    source:
+                        "# Untitled Notebook\n\nStart writing notes or run the code cell below."
+                            .into(),
                     execution_count: None,
                     outputs: Vec::new(),
                 },
                 CellRecord {
                     id: Uuid::new_v4().to_string(),
                     kind: CellKind::Code,
-                    source: "name = \"Mellus\"\nvalues = [x ** 2 for x in range(1, 6)]\nprint(f\"Hello from {name}! Squares: {values}\")\nvalues".into(),
-                    execution_count: None,
-                    outputs: Vec::new(),
-                },
-                CellRecord {
-                    id: Uuid::new_v4().to_string(),
-                    kind: CellKind::Code,
-                    source: "# Try running a quick computation or plot (requires ipykernel)\nimport sys\nprint(\"Python:\", sys.version.split()[0])".into(),
+                    source: "print(\"Welcome to Mellus!\")".into(),
                     execution_count: None,
                     outputs: Vec::new(),
                 },
