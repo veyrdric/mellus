@@ -234,6 +234,7 @@ impl MellusApp {
                 if this.kernel_panel_open {
                     this.settings_open = false;
                     this.refresh_envs(cx);
+                    this.refresh_active_packages(cx);
                 }
                 cx.notify();
             }))

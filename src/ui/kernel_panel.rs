@@ -30,6 +30,7 @@ impl MellusApp {
                 el.child(render_setup_banner(msg, p))
             })
             .child(self.render_envs_section(p, cx))
+            .child(self.render_packages_section(p, cx))
     }
 
     fn render_kernel_panel_header(
@@ -170,6 +171,7 @@ impl MellusApp {
                     ),
             )
             .child(Input::new(&self.new_env_name))
+            .child(self.render_template_selector(p, cx))
             .child(
                 div()
                     .text_xs()

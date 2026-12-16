@@ -2,6 +2,7 @@ mod cell;
 mod file_actions;
 mod kernel_panel;
 mod output;
+mod packages_section;
 mod settings;
 mod toolbar;
 
@@ -16,7 +17,9 @@ use gpui_component::input::{EditorState, InputState};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::kernel::{KernelEvent, KernelHandle, KernelStatus, PythonEnv};
+use crate::kernel::{
+    ALL_TEMPLATES, InstalledPackage, KernelEvent, KernelHandle, KernelStatus, PythonEnv,
+};
 use crate::notebook::{CellKind, CellOutput, CellRecord, NotebookDoc};
 use crate::theme::{NamedTheme, Palette, all_themes, apply_palette, default_palette};
 
@@ -41,6 +44,9 @@ pub struct MellusApp {
     pub(super) has_uv: bool,
     pub(super) env_setup_status: Option<String>,
     pub(super) new_env_name: Entity<InputState>,
+    pub(super) selected_template: usize,
+    pub(super) new_pkg_input: Entity<InputState>,
+    pub(super) installed_packages: Vec<InstalledPackage>,
     pub(super) custom_env_parent: Option<PathBuf>,
     pub(super) status_message: Option<String>,
     pub(super) themes: Vec<NamedTheme>,
@@ -99,6 +105,8 @@ impl MellusApp {
 
         let new_env_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data-science"));
+        let new_pkg_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. seaborn, requests"));
 
         Self {
             notebook,
@@ -112,6 +120,9 @@ impl MellusApp {
             has_uv: false,
             env_setup_status: None,
             new_env_name,
+            selected_template: 1, // Default to Data Science template
+            new_pkg_input,
+            installed_packages: Vec::new(),
             custom_env_parent: None,
             status_message: None,
             themes: all_themes(),
@@ -219,6 +230,14 @@ impl MellusApp {
                 self.envs = envs;
                 self.active_env_id = active_id;
                 self.has_uv = has_uv;
+            }
+            KernelEvent::PackagesUpdated {
+                python_path,
+                packages,
+            } => {
+                if self.active_python_path().as_ref() == Some(&python_path) {
+                    self.installed_packages = packages;
+                }
             }
             KernelEvent::SetupStatus(msg) => {
                 self.env_setup_status = msg;
@@ -339,6 +358,7 @@ impl MellusApp {
             cell.execution_count = None;
         }
         self.active_env_id = Some(env.id.clone());
+        self.installed_packages.clear();
         self.status_message = Some(format!("Switching to {}…", env.name));
         self.kernel.select_env(env);
         cx.notify();
@@ -348,7 +368,15 @@ impl MellusApp {
         let name = self.new_env_name.read(cx).value().to_string();
         let parent_dir = self.env_target_parent_dir();
         let base_dir = self.notebook_base_dir();
-        self.kernel.create_venv(name, parent_dir, base_dir);
+        let packages = ALL_TEMPLATES
+            .get(self.selected_template)
+            .unwrap_or(&ALL_TEMPLATES[0])
+            .packages
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        self.kernel
+            .create_venv(name, parent_dir, base_dir, packages);
         self.new_env_name.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
