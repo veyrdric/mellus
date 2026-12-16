@@ -312,7 +312,11 @@ pub fn resolve_new_venv_target(raw_name: &str, parent_dir: &Path) -> (PathBuf, S
     }
 }
 
-pub async fn create_named_venv(raw_name: &str, parent_dir: &Path) -> Result<PythonEnv> {
+pub async fn create_named_venv(
+    raw_name: &str,
+    parent_dir: &Path,
+    template_packages: &[String],
+) -> Result<PythonEnv> {
     let (target_dir, display_name, kind) = resolve_new_venv_target(raw_name, parent_dir);
 
     let python = venv_python_path(&target_dir);
@@ -340,7 +344,16 @@ pub async fn create_named_venv(raw_name: &str, parent_dir: &Path) -> Result<Pyth
             .context("python3 -m venv failed")?;
     }
 
-    install_ipykernel_for_python(&python, use_uv).await?;
+    let mut to_install: Vec<String> = Vec::new();
+    if !template_packages
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("ipykernel"))
+    {
+        to_install.push("ipykernel".to_string());
+    }
+    to_install.extend(template_packages.iter().cloned());
+
+    super::packages::install_packages(&python, &to_install).await?;
 
     Ok(PythonEnv {
         id: python.to_string_lossy().to_string(),

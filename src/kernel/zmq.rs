@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::envs::{self, PythonEnv};
+use super::packages;
 use super::{KernelCommand, KernelEvent, KernelStatus};
 use crate::notebook::{CellOutput, convert_media};
 
@@ -66,6 +67,18 @@ async fn interrupt_kernel(rk: &RunningKernel) {
 
     // Fallback (e.g. non-Unix or PID already gone): send interrupt_request on control socket.
     let _ = rk.control_tx.send(());
+}
+
+async fn refresh_packages_for_env(env: &PythonEnv, evt_tx: &mpsc::UnboundedSender<KernelEvent>) {
+    let Some(ref py) = env.python_path else {
+        return;
+    };
+    if let Ok(pkgs) = packages::list_packages(py).await {
+        let _ = evt_tx.send(KernelEvent::PackagesUpdated {
+            python_path: py.clone(),
+            packages: pkgs,
+        });
+    }
 }
 
 async fn launch_and_report(
@@ -123,6 +136,7 @@ pub(crate) async fn kernel_actor(
 
                 if let Some(ref env) = selected_env {
                     running = launch_and_report(env, &evt_tx).await;
+                    refresh_packages_for_env(env, &evt_tx).await;
                 } else {
                     let _ = evt_tx.send(KernelEvent::Status {
                         status: KernelStatus::Error(
@@ -157,6 +171,7 @@ pub(crate) async fn kernel_actor(
 
                 if env.has_ipykernel {
                     running = launch_and_report(&env, &evt_tx).await;
+                    refresh_packages_for_env(&env, &evt_tx).await;
                 } else {
                     let _ = evt_tx.send(KernelEvent::Status {
                         status: KernelStatus::Error(format!(
@@ -171,15 +186,17 @@ pub(crate) async fn kernel_actor(
                 name,
                 parent_dir,
                 base_dir,
+                packages: template_pkgs,
             } => {
                 last_base_dir = base_dir.clone();
                 let uv = envs::has_uv().await;
                 let tool = if uv { "uv" } else { "python3 -m venv" };
                 let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
-                    "Creating env with {tool}…"
+                    "Creating env & installing {} package(s) with {tool}…",
+                    template_pkgs.len().max(1)
                 ))));
 
-                match envs::create_named_venv(&name, &parent_dir).await {
+                match envs::create_named_venv(&name, &parent_dir, &template_pkgs).await {
                     Ok(new_env) => {
                         if let Some(ref dir) = new_env.venv_dir
                             && !custom_env_dirs.contains(dir)
@@ -198,11 +215,68 @@ pub(crate) async fn kernel_actor(
                         });
                         let _ = evt_tx.send(KernelEvent::SetupStatus(None));
                         running = launch_and_report(&new_env, &evt_tx).await;
+                        refresh_packages_for_env(&new_env, &evt_tx).await;
                     }
                     Err(err) => {
                         let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
                             "Env setup failed: {err}"
                         ))));
+                    }
+                }
+            }
+            KernelCommand::ListPackages { python_path } => {
+                if let Ok(pkgs) = packages::list_packages(&python_path).await {
+                    let _ = evt_tx.send(KernelEvent::PackagesUpdated {
+                        python_path,
+                        packages: pkgs,
+                    });
+                }
+            }
+            KernelCommand::InstallPackages {
+                python_path,
+                packages: to_install,
+            } => {
+                if to_install.is_empty() {
+                    continue;
+                }
+                let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                    "Installing {}…",
+                    to_install.join(", ")
+                ))));
+                match packages::install_packages(&python_path, &to_install).await {
+                    Ok(()) => {
+                        if let Ok(pkgs) = packages::list_packages(&python_path).await {
+                            let _ = evt_tx.send(KernelEvent::PackagesUpdated {
+                                python_path,
+                                packages: pkgs,
+                            });
+                        }
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(None));
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(Some(err.to_string())));
+                    }
+                }
+            }
+            KernelCommand::UninstallPackage {
+                python_path,
+                package,
+            } => {
+                let _ = evt_tx.send(KernelEvent::SetupStatus(Some(format!(
+                    "Removing {package}…"
+                ))));
+                match packages::uninstall_package(&python_path, &package).await {
+                    Ok(()) => {
+                        if let Ok(pkgs) = packages::list_packages(&python_path).await {
+                            let _ = evt_tx.send(KernelEvent::PackagesUpdated {
+                                python_path,
+                                packages: pkgs,
+                            });
+                        }
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(None));
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(KernelEvent::SetupStatus(Some(err.to_string())));
                     }
                 }
             }

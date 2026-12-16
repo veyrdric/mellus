@@ -1,4 +1,5 @@
 pub mod envs;
+pub mod packages;
 mod zmq;
 
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 pub use envs::{EnvKind, PythonEnv, mellus_envs_root_dir, resolve_new_venv_target};
+pub use packages::{ALL_TEMPLATES, InstalledPackage, parse_package_specs};
 
 use crate::notebook::CellOutput;
 
@@ -30,6 +32,10 @@ pub enum KernelEvent {
         envs: Vec<PythonEnv>,
         active_id: Option<String>,
         has_uv: bool,
+    },
+    PackagesUpdated {
+        python_path: PathBuf,
+        packages: Vec<InstalledPackage>,
     },
     SetupStatus(Option<String>),
     Output {
@@ -59,6 +65,18 @@ pub(crate) enum KernelCommand {
         name: String,
         parent_dir: PathBuf,
         base_dir: PathBuf,
+        packages: Vec<String>,
+    },
+    ListPackages {
+        python_path: PathBuf,
+    },
+    InstallPackages {
+        python_path: PathBuf,
+        packages: Vec<String>,
+    },
+    UninstallPackage {
+        python_path: PathBuf,
+        package: String,
     },
     DeleteVenv {
         env: PythonEnv,
@@ -120,11 +138,38 @@ impl KernelHandle {
         let _ = self.cmd_tx.send(KernelCommand::SelectEnv { env });
     }
 
-    pub fn create_venv(&self, name: String, parent_dir: PathBuf, base_dir: PathBuf) {
+    pub fn create_venv(
+        &self,
+        name: String,
+        parent_dir: PathBuf,
+        base_dir: PathBuf,
+        packages: Vec<String>,
+    ) {
         let _ = self.cmd_tx.send(KernelCommand::CreateVenv {
             name,
             parent_dir,
             base_dir,
+            packages,
+        });
+    }
+
+    pub fn list_packages(&self, python_path: PathBuf) {
+        let _ = self
+            .cmd_tx
+            .send(KernelCommand::ListPackages { python_path });
+    }
+
+    pub fn install_packages(&self, python_path: PathBuf, packages: Vec<String>) {
+        let _ = self.cmd_tx.send(KernelCommand::InstallPackages {
+            python_path,
+            packages,
+        });
+    }
+
+    pub fn uninstall_package(&self, python_path: PathBuf, package: String) {
+        let _ = self.cmd_tx.send(KernelCommand::UninstallPackage {
+            python_path,
+            package,
         });
     }
 
